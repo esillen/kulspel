@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import RAPIER, { ColliderDesc, RigidBody, RigidBodyDesc, World } from '@dimforge/rapier3d-compat';
 import { loadMap } from './mapLoader';
 import { InputManager } from './input';
-import { EdgeSegment, LoadedMap, Marker } from './types';
+import { LoadedMap, Marker } from './types';
 
 const BOARD_RADIUS = 10.5;
 const BOARD_HALF_THICKNESS = 0.35;
@@ -12,7 +12,7 @@ const BOARD_TOP_Y = BOARD_HALF_THICKNESS;
 const MARBLE_RADIUS = 0.42;
 const CHECKPOINT_HEIGHT = 0.2;
 const GOAL_HEIGHT = 0.24;
-const MAX_TILT_RADIANS = THREE.MathUtils.degToRad(11);
+const MAX_TILT_RADIANS = THREE.MathUtils.degToRad(2.2);
 const TILT_RESPONSE = 6;
 const FIXED_TIMESTEP = 1 / 120;
 const MAP_OPTIONS = [
@@ -23,6 +23,18 @@ const MAP_OPTIONS = [
 type BoardBundle = {
   group: THREE.Group;
   rigidBody: RigidBody;
+};
+
+type BoardPoint = {
+  x: number;
+  z: number;
+};
+
+type WallSegment = {
+  id: string;
+  start: BoardPoint;
+  end: BoardPoint;
+  thickness: number;
 };
 
 export class GameApp {
@@ -215,14 +227,6 @@ export class GameApp {
       roughness: 0.9
     });
 
-    const debugPinkMaterial = new THREE.MeshStandardMaterial({
-      color: '#ff4fb3',
-      emissive: '#7a1148',
-      emissiveIntensity: 0.9,
-      metalness: 0.06,
-      roughness: 0.82
-    });
-
     const checkpointMaterial = new THREE.MeshStandardMaterial({
       color: '#f59e0b',
       emissive: '#7c4200',
@@ -241,27 +245,27 @@ export class GameApp {
 
     const holesWorld = map.holes.map((hole) => ({
       ...hole,
-      position: this.svgToWorld(map, hole.position.x, hole.position.y),
+      position: this.svgToBoard(map, hole.position.x, hole.position.y),
       radius: this.scaleRadius(map, hole.radius)
     }));
+
+    const boardOutline = this.getOuterWallPoints(map);
+
     const boardSurfaceShape = new THREE.Shape(
-      map.boardShape.map((point) => {
-        const world = this.svgToWorld(map, point.x, point.y);
-        return new THREE.Vector2(world.x, -world.y);
-      })
+      boardOutline.map((point) => this.boardToShapePoint(point))
     );
 
     for (const hole of holesWorld) {
-        const holePath = new THREE.Path();
-        holePath.absellipse(
-          hole.position.x,
-          -hole.position.y,
-          hole.radius,
-          hole.radius,
-          0,
-        Math.PI * 2,
-        false,
-        0
+      const holePath = new THREE.Path();
+      holePath.absellipse(
+        hole.position.x,
+        -hole.position.z,
+        hole.radius,
+        hole.radius,
+        0,
+          Math.PI * 2,
+          false,
+          0
       );
       boardSurfaceShape.holes.push(holePath);
     }
@@ -271,7 +275,7 @@ export class GameApp {
       bevelEnabled: false,
       curveSegments: 40
     });
-    boardSurfaceGeometry.rotateX(-Math.PI / 2);
+      boardSurfaceGeometry.rotateX(-Math.PI / 2);
       boardSurfaceGeometry.translate(0, -BOARD_HALF_THICKNESS, 0);
     boardSurfaceGeometry.computeVertexNormals();
 
@@ -300,27 +304,27 @@ export class GameApp {
 
     const wallSegments = this.getOuterWallSegments(map).concat(map.edges.map((edge) => ({
       ...edge,
-      start: this.svgToWorld(map, edge.start.x, edge.start.y),
-      end: this.svgToWorld(map, edge.end.x, edge.end.y),
+      start: this.svgToBoard(map, edge.start.x, edge.start.y),
+      end: this.svgToBoard(map, edge.end.x, edge.end.y),
       thickness: this.scaleThickness(map, edge.thickness)
-    })));
+    } satisfies WallSegment)));
 
     for (const segment of wallSegments) {
-      const material =
-        segment.id.startsWith('outer-') && this.isTopLeftOuterSegment(segment)
-          ? debugPinkMaterial
-          : sideMaterial;
-      this.addWallSegment(group, rigidBody, segment, material);
+      this.addWallSegment(
+        group,
+        rigidBody,
+        segment,
+        sideMaterial,
+        segment.id.startsWith('outer-') && this.isCornerOuterSegment(segment) ? Math.PI / 2 : 0
+      );
     }
 
     const outerOutline = new THREE.LineLoop(
       new THREE.BufferGeometry().setFromPoints(
-          this.getOuterWallPoints(map).map(
-            (point) => new THREE.Vector3(point.x, BOARD_WALL_HEIGHT + 0.03, point.y)
-          )
-        ),
-        new THREE.LineBasicMaterial({ color: '#08131c' })
-      );
+        boardOutline.map((point) => new THREE.Vector3(point.x, BOARD_WALL_HEIGHT + 0.03, point.z))
+      ),
+      new THREE.LineBasicMaterial({ color: '#08131c' })
+    );
     outerOutline.position.y = BOARD_TOP_Y;
     group.add(outerOutline);
 
@@ -332,25 +336,25 @@ export class GameApp {
           metalness: 0.15,
           roughness: 0.82
         })
-      );
+        );
       ring.rotation.x = Math.PI / 2;
-      ring.position.set(hole.position.x, BOARD_TOP_Y + 0.03, hole.position.y);
+      ring.position.set(hole.position.x, BOARD_TOP_Y + 0.03, hole.position.z);
       ring.receiveShadow = true;
       group.add(ring);
     }
 
     for (const checkpoint of map.checkpoints) {
-      const position = this.svgToWorld(map, checkpoint.position.x, checkpoint.position.y);
+      const position = this.svgToBoard(map, checkpoint.position.x, checkpoint.position.y);
       const radius = this.scaleRadius(map, checkpoint.radius);
       const checkpointMesh = new THREE.Mesh(
         new THREE.CylinderGeometry(radius, radius, CHECKPOINT_HEIGHT, 48),
         checkpointMaterial
       );
-      checkpointMesh.position.set(
-        position.x,
-        BOARD_TOP_Y + CHECKPOINT_HEIGHT / 2 + 0.02,
-        position.y
-      );
+        checkpointMesh.position.set(
+          position.x,
+          BOARD_TOP_Y + CHECKPOINT_HEIGHT / 2 + 0.02,
+          position.z
+        );
       checkpointMesh.receiveShadow = true;
       checkpointMesh.castShadow = true;
       checkpointMesh.renderOrder = 10;
@@ -361,22 +365,22 @@ export class GameApp {
         new THREE.MeshBasicMaterial({ color: '#ffd166' })
       );
       checkpointHalo.rotation.x = Math.PI / 2;
-      checkpointHalo.position.set(position.x, BOARD_TOP_Y + CHECKPOINT_HEIGHT + 0.03, position.y);
+      checkpointHalo.position.set(position.x, BOARD_TOP_Y + CHECKPOINT_HEIGHT + 0.03, position.z);
       checkpointHalo.renderOrder = 11;
       group.add(checkpointHalo);
     }
 
-    const goalPosition = this.svgToWorld(map, map.goal.position.x, map.goal.position.y);
+    const goalPosition = this.svgToBoard(map, map.goal.position.x, map.goal.position.y);
     const goalRadius = this.scaleRadius(map, map.goal.radius);
     const goalMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(goalRadius, goalRadius * 1.05, GOAL_HEIGHT, 56),
       goalMaterial
     );
-    goalMesh.position.set(
-      goalPosition.x,
-      BOARD_TOP_Y + GOAL_HEIGHT / 2 + 0.03,
-      goalPosition.y
-    );
+      goalMesh.position.set(
+        goalPosition.x,
+        BOARD_TOP_Y + GOAL_HEIGHT / 2 + 0.03,
+        goalPosition.z
+      );
     goalMesh.castShadow = true;
     goalMesh.receiveShadow = true;
     goalMesh.renderOrder = 12;
@@ -387,11 +391,11 @@ export class GameApp {
       new THREE.MeshBasicMaterial({ color: '#86efac' })
     );
     goalHalo.rotation.x = Math.PI / 2;
-    goalHalo.position.set(goalPosition.x, BOARD_TOP_Y + GOAL_HEIGHT + 0.05, goalPosition.y);
+    goalHalo.position.set(goalPosition.x, BOARD_TOP_Y + GOAL_HEIGHT + 0.05, goalPosition.z);
     goalHalo.renderOrder = 13;
     group.add(goalHalo);
 
-    const startPosition = this.svgToWorld(map, map.start.position.x, map.start.position.y);
+    const startPosition = this.svgToBoard(map, map.start.position.x, map.start.position.y);
     const startMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(this.scaleRadius(map, map.start.radius), this.scaleRadius(map, map.start.radius), 0.06, 48),
       new THREE.MeshStandardMaterial({
@@ -400,7 +404,7 @@ export class GameApp {
         emissiveIntensity: 0.7
       })
     );
-    startMesh.position.set(startPosition.x, BOARD_TOP_Y + 0.05, startPosition.y);
+    startMesh.position.set(startPosition.x, BOARD_TOP_Y + 0.05, startPosition.z);
     startMesh.receiveShadow = true;
     startMesh.renderOrder = 9;
     group.add(startMesh);
@@ -411,31 +415,28 @@ export class GameApp {
   private addWallSegment(
     group: THREE.Group,
     rigidBody: RigidBody,
-    segment: {
-      start: { x: number; y: number };
-      end: { x: number; y: number };
-      thickness: number;
-    },
-    material: THREE.Material
+    segment: WallSegment,
+    material: THREE.Material,
+    rotationOffset = 0
   ) {
     const dx = segment.end.x - segment.start.x;
-    const dz = segment.end.y - segment.start.y;
-    const length = Math.hypot(dx, dz);
+    const dz = segment.end.z - segment.start.z;
+      const length = Math.hypot(dx, dz);
 
     if (length <= 0.001) {
       return;
     }
 
       const wall = new THREE.Mesh(
-      new THREE.BoxGeometry(length, BOARD_WALL_HEIGHT, segment.thickness),
-      material
-    );
-    wall.position.set(
-      (segment.start.x + segment.end.x) / 2,
-      BOARD_TOP_Y + BOARD_WALL_HEIGHT / 2,
-      (segment.start.y + segment.end.y) / 2
-    );
-    wall.rotation.y = Math.atan2(dz, dx);
+        new THREE.BoxGeometry(length, BOARD_WALL_HEIGHT, segment.thickness),
+        material
+      );
+      wall.position.set(
+        (segment.start.x + segment.end.x) / 2,
+        BOARD_TOP_Y + BOARD_WALL_HEIGHT / 2,
+        (segment.start.z + segment.end.z) / 2
+      );
+      wall.rotation.y = Math.atan2(dz, dx) + rotationOffset;
     wall.castShadow = true;
     wall.receiveShadow = true;
     group.add(wall);
@@ -446,10 +447,10 @@ export class GameApp {
     this.world.createCollider(collider, rigidBody);
   }
 
-  private getOuterWallSegments(map: LoadedMap): EdgeSegment[] {
+  private getOuterWallSegments(map: LoadedMap): WallSegment[] {
     const points = this.getOuterWallPoints(map);
   
-    const segments: EdgeSegment[] = [];
+      const segments: WallSegment[] = [];
     for (let index = 0; index < points.length; index += 1) {
       segments.push({
         id: `outer-${index}`,
@@ -463,23 +464,32 @@ export class GameApp {
   }
 
   private getOuterWallPoints(map: LoadedMap) {
-    return map.boardShape.map((point) => this.svgToWorld(map, point.x, point.y));
+    return map.boardShape.map((point) => this.svgToBoard(map, point.x, point.y));
   }
 
-  private isTopLeftOuterSegment(segment: EdgeSegment) {
+  private isCornerOuterSegment(segment: WallSegment) {
     const midpointX = (segment.start.x + segment.end.x) / 2;
-    const midpointY = (segment.start.y + segment.end.y) / 2;
+    const midpointZ = (segment.start.z + segment.end.z) / 2;
     const dx = segment.end.x - segment.start.x;
-    const dy = segment.end.y - segment.start.y;
-    return midpointX < 0 && midpointY > 0 && Math.abs(dx) > 0.01 && Math.abs(dy) > 0.01;
+    const dz = segment.end.z - segment.start.z;
+    return (
+      Math.abs(midpointX) > 0.01 &&
+      Math.abs(midpointZ) > 0.01 &&
+      Math.abs(dx) > 0.01 &&
+      Math.abs(dz) > 0.01
+    );
   }
 
-  private svgToWorld(map: LoadedMap, x: number, y: number) {
+  private svgToBoard(map: LoadedMap, x: number, y: number): BoardPoint {
     const usableRadius = BOARD_RADIUS - BOARD_WALL_THICKNESS * 2;
     return {
       x: (1 - (x / map.viewBox.width) * 2) * usableRadius,
-      y: (1 - (y / map.viewBox.height) * 2) * usableRadius
+      z: (1 - (y / map.viewBox.height) * 2) * usableRadius
     };
+  }
+
+  private boardToShapePoint(point: BoardPoint) {
+    return new THREE.Vector2(point.x, -point.z);
   }
 
   private scaleRadius(map: LoadedMap, radius: number) {
@@ -580,14 +590,14 @@ export class GameApp {
       }
 
       const checkpoint = this.loadedMap.checkpoints[index];
-      const checkpointPosition = this.svgToWorld(
+      const checkpointPosition = this.svgToBoard(
         this.loadedMap,
         checkpoint.position.x,
         checkpoint.position.y
       );
       const distance = Math.hypot(
         position.x - checkpointPosition.x,
-        position.z - checkpointPosition.y
+        position.z - checkpointPosition.z
       );
 
       if (distance <= this.scaleRadius(this.loadedMap, checkpoint.radius) + MARBLE_RADIUS * 0.85) {
@@ -598,12 +608,12 @@ export class GameApp {
       }
     }
 
-    const goalPosition = this.svgToWorld(
+    const goalPosition = this.svgToBoard(
       this.loadedMap,
       this.loadedMap.goal.position.x,
       this.loadedMap.goal.position.y
     );
-    const goalDistance = Math.hypot(position.x - goalPosition.x, position.z - goalPosition.y);
+    const goalDistance = Math.hypot(position.x - goalPosition.x, position.z - goalPosition.z);
 
     if (
       !this.hasWon &&
@@ -626,12 +636,12 @@ export class GameApp {
     }
 
     const marker = this.currentCheckpoint ?? this.loadedMap.start;
-    const worldPosition = this.svgToWorld(this.loadedMap, marker.position.x, marker.position.y);
+    const worldPosition = this.svgToBoard(this.loadedMap, marker.position.x, marker.position.y);
     this.marbleBody.setTranslation(
       {
         x: worldPosition.x,
         y: 2.1,
-        z: worldPosition.y
+        z: worldPosition.z
       },
       true
     );
